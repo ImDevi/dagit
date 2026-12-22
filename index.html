@@ -366,7 +366,7 @@
       text-overflow: ellipsis;
       pointer-events: none;
       user-select: none;
-      z-index: 2147483647;
+      z-index: 2;
     }
 
     .ask-bar {
@@ -382,7 +382,7 @@
       align-items: center;
       padding: 0 9.6px 0 22.4px;
       gap: 12px;
-      z-index: 6;
+      z-index: 2;
       box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
     }
 
@@ -1208,6 +1208,7 @@
           return;
         }
         hideAskBar();
+        updateOverlayZIndex();
         askBar.classList.add("active");
         askInput.value = "";
         askInput.focus();
@@ -1260,6 +1261,23 @@
         });
       }
       return engineState.sceneStages.get(key);
+    }
+
+    function updateOverlayZIndex() {
+      let highestLayer = 1;
+      for (const stage of engineState.sceneStages.values()) {
+        for (const obj of stage.objects.values()) {
+          if (Number.isFinite(obj.layer)) highestLayer = Math.max(highestLayer, obj.layer);
+        }
+      }
+
+      const zIndex = String(highestLayer + 1);
+      askBar.style.zIndex = zIndex;
+      for (const stage of engineState.sceneStages.values()) {
+        for (const obj of stage.objects.values()) {
+          if (obj.sayEl) obj.sayEl.style.zIndex = zIndex;
+        }
+      }
     }
 
     function syncActiveSceneStageVisibility() {
@@ -1520,6 +1538,7 @@
       engineState.localVarsByScene.clear();
       engineState.globalLists.clear();
       engineState.localListsByScene.clear();
+      updateOverlayZIndex();
     }
 
     function cancelBlockLoops() {
@@ -1534,6 +1553,7 @@
       engineState.running = false;
       engineState.runToken++;
       cancelBlockLoops();
+      stopActiveAudio();
       for (const st of engineState.sceneStages.values()) {
         for (const obj of st.objects.values()) {
           clearSayTimer(obj);
@@ -2033,23 +2053,21 @@
 
     function parseIftCondition(line) {
       const body = line.replace(/^ift\s+/, "").trim();
-      if (/^edge\s*\(([^)]+)\)$/i.test(body)) {
-        const m = body.match(/^edge\s*\(([^)]+)\)$/i);
-        return { mode: "edge", objName: m[1].trim() };
-      }
-      if (/^\(([^)]+)\)\s*edge$/i.test(body)) {
-        const m = body.match(/^\(([^)]+)\)\s*edge$/i);
-        return { mode: "edge", objName: m[1].trim() };
-      }
+      const edgeMatch = body.match(/^edge\s*(\([^()]*\))$/i);
+      if (edgeMatch) return { mode: "edge", objNameRaw: edgeMatch[1] };
 
-      const p1Start = body.indexOf("(");
-      const p1End = body.indexOf(")", p1Start + 1);
-      const p2Start = body.indexOf("(", p1End + 1);
-      const p2End = body.indexOf(")", p2Start + 1);
+      const reverseEdgeMatch = body.match(/^(\([^()]*\))\s*edge$/i);
+      if (reverseEdgeMatch) return { mode: "edge", objNameRaw: reverseEdgeMatch[1] };
 
-      const obj1 = p1Start !== -1 && p1End !== -1 ? body.slice(p1Start + 1, p1End).trim() : "";
-      const obj2 = p2Start !== -1 && p2End !== -1 ? body.slice(p2Start + 1, p2End).trim() : "";
-      return { mode: "pair", obj1, obj2 };
+      const pairMatch = body.match(/^(\([^()]*\))\s+(\([^()]*\))$/);
+      if (!pairMatch) return { mode: "pair", obj1Raw: "", obj2Raw: "" };
+      return { mode: "pair", obj1Raw: pairMatch[1], obj2Raw: pairMatch[2] };
+    }
+
+    function resolveIftObjectName(raw, sceneId) {
+      if (!commandParameterIsValid(raw, sceneId)) return null;
+      const value = evalCommandParameter(raw, sceneId);
+      return typeof value === "string" ? value : null;
     }
 
     function parseIfpCondition(line) {
@@ -2400,9 +2418,14 @@
         rawResult = checkIfvCondition(cond, sceneId);
       } else if (cond.kind === "ift") {
         if (cond.mode === "edge") {
-          rawResult = isObjectTouchingEdge(cond.objName, sceneId);
+          const objName = resolveIftObjectName(cond.objNameRaw, sceneId);
+          if (objName === null) return false;
+          rawResult = isObjectTouchingEdge(objName, sceneId);
         } else {
-          rawResult = areObjectsTouching(cond.obj1, cond.obj2, sceneId);
+          const obj1 = resolveIftObjectName(cond.obj1Raw, sceneId);
+          const obj2 = resolveIftObjectName(cond.obj2Raw, sceneId);
+          if (obj1 === null || obj2 === null) return false;
+          rawResult = areObjectsTouching(obj1, obj2, sceneId);
         }
       } else if (cond.kind === "ifp") {
         rawResult = checkIfpCondition(cond, sceneId);
@@ -2824,6 +2847,7 @@
 
         obj.layer = Number.isInteger(layerValue) ? layerValue : 1;
         obj.el.style.zIndex = String(obj.layer);
+        updateOverlayZIndex();
         return null;
       }
 
@@ -2889,6 +2913,7 @@
           sayEl.className = "runtime-say-box";
           st.layerEl.appendChild(sayEl);
           obj.sayEl = sayEl;
+          updateOverlayZIndex();
         }
 
         clearSayTimer(obj);
@@ -3002,6 +3027,7 @@
         st.objects.set(name, obj);
         img.addEventListener("load", () => applySpriteTransform(obj), { once: true });
         st.layerEl.appendChild(img);
+        updateOverlayZIndex();
         applySpriteTransform(obj);
         return null;
       }
@@ -3614,8 +3640,8 @@
         '    .scene-stage-layer { position: absolute; inset: 0; width: 100%; height: 100%; background-position: center center; background-size: cover; background-repeat: no-repeat; display: none; }',
         '    .scene-stage-layer.active { display: block; }',
         '    .runtime-sprite { position: absolute; top: 0; left: 0; max-width: 120px; max-height: 120px; width: auto; height: auto; display: block; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; transform-origin: center center; z-index: 1; }',
-        '    .runtime-say-box { position: absolute; top: 0; left: 0; max-width: 360px; padding: 9px 15px; border-radius: 15px; background: #ffffff; color: #111827; border: 2.25px solid #111827; font-size: 19.5px; font-weight: 600; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; user-select: none; z-index: 2147483647; }',
-        '    .ask-bar { position: absolute; left: 12px; right: 12px; bottom: 12px; height: 70.4px; background: #ffffff; border: 3.2px solid #18181b; border-radius: 35.2px; display: none; align-items: center; padding: 0 9.6px 0 22.4px; gap: 12px; z-index: 6; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22); }',
+        '    .runtime-say-box { position: absolute; top: 0; left: 0; max-width: 360px; padding: 9px 15px; border-radius: 15px; background: #ffffff; color: #111827; border: 2.25px solid #111827; font-size: 19.5px; font-weight: 600; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; user-select: none; z-index: 2; }',
+        '    .ask-bar { position: absolute; left: 12px; right: 12px; bottom: 12px; height: 70.4px; background: #ffffff; border: 3.2px solid #18181b; border-radius: 35.2px; display: none; align-items: center; padding: 0 9.6px 0 22.4px; gap: 12px; z-index: 2; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22); }',
         '    .ask-bar.active { display: flex; }',
         '    .ask-input-wrap { flex: 1 1 auto; min-width: 0; height: 100%; display: flex; align-items: center; overflow: hidden; }',
         '    .ask-input { width: 100%; height: 100%; border: none; outline: none; background: transparent; color: #111827; font-size: 24px; font-family: inherit; white-space: nowrap; overflow-x: hidden; overflow-y: hidden; text-overflow: clip; }',
@@ -3772,6 +3798,7 @@
         '      }',
         '      return engineState.sceneStages.get(key);',
         '    }',
+        '    function updateOverlayZIndex() { var highestLayer = 1; engineState.sceneStages.forEach(function(st) { st.objects.forEach(function(obj) { if (Number.isFinite(obj.layer)) highestLayer = Math.max(highestLayer, obj.layer); }); }); var zIndex = String(highestLayer + 1); askBar.style.zIndex = zIndex; engineState.sceneStages.forEach(function(st) { st.objects.forEach(function(obj) { if (obj.sayEl) obj.sayEl.style.zIndex = zIndex; }); }); }',
         '    function syncActiveSceneStageVisibility() {',
         '      engineState.sceneStages.forEach(function(st, sid) { st.layerEl.classList.toggle("active", sid === activeSceneId); st.objects.forEach(function(obj) { applySpriteTransform(obj); }); });',
         '    }',
@@ -3811,7 +3838,7 @@
         '    }',
         '    function evalStringConcatExpression(expr, sceneId) { var parts = splitTopLevelByPlus(expr); if (parts.length < 2) return undefined; var out = [], hasStr = false; for (var i = 0; i < parts.length; i++) { var v = evalSingleAtom(parts[i], sceneId); if (v === undefined || typeof v === "object") return undefined; if (typeof v === "string") hasStr = true; out.push(v); } if (!hasStr) return undefined; for (var j = 0; j < out.length; j++) { if (typeof out[j] !== "string") return undefined; } return out.join(""); }',
         '    function clearSayTimer(obj) { if (obj && obj.sayTimer) { clearTimeout(obj.sayTimer); obj.sayTimer = null; } }',
-        '    function clearStage() { hideAskBar(); engineState.sceneStages.forEach(function(st) { st.objects.forEach(function(obj) { clearSayTimer(obj); }); }); runtimeStage.innerHTML = ""; engineState.sceneStages.clear(); engineState.clickedThisFrame.clear(); engineState.heldMouseButtons.clear(); engineState.globalVars.clear(); engineState.localVarsByScene.clear(); engineState.globalLists.clear(); engineState.localListsByScene.clear(); }',
+        '    function clearStage() { hideAskBar(); engineState.sceneStages.forEach(function(st) { st.objects.forEach(function(obj) { clearSayTimer(obj); }); }); runtimeStage.innerHTML = ""; engineState.sceneStages.clear(); engineState.clickedThisFrame.clear(); engineState.heldMouseButtons.clear(); engineState.globalVars.clear(); engineState.localVarsByScene.clear(); engineState.globalLists.clear(); engineState.localListsByScene.clear(); updateOverlayZIndex(); }',
         '    function cancelBlockLoops() { hideAskBar(); engineState.activeBlockLoops.forEach(function(l) { l.cancel(); }); engineState.activeBlockLoops = []; }',
         '    function stopEngine() { engineState.running = false; engineState.runToken++; cancelBlockLoops(); stopActiveAudio(); engineState.sceneStages.forEach(function(st) { st.objects.forEach(function(obj) { clearSayTimer(obj); }); }); }',
         '    function replaceListPullsInMathExpr(expr, sceneId) { var sid = sceneId || activeSceneId; return expr.replace(/\\btd\\.(year|month|day)\\b/g, function(_, part) { return String(getDateValue(part)); }).replace(/\\bmp\\.mouse([xy])\\b/g, function(_, axis) { return String(mouseGridPosition[axis]); }).replace(/("(?:[^"]*)"|[A-Za-z_][A-Za-z0-9_]*(?:\\{[^{}]+\\})?|[0-9]+(?:\\.[0-9]+)?)\\[([^\\[\\]]+)\\]/g, function(full, source, ie) { var indexed = evalIndexedValue(source + "[" + ie + "]", sid); return typeof indexed.value === "number" && Number.isFinite(indexed.value) ? String(indexed.value) : "NaN"; }).replace(/([A-Za-z_][A-Za-z0-9_]*)\\{([^{}]+)\\}/g, function(_, ln, ie) { var iv = evalMathExpression(ie, sid); if (!Number.isFinite(iv)) return "NaN"; var p = pullFromList(ln, iv, sid); return (typeof p === "number" && Number.isFinite(p)) ? String(p) : "NaN"; }).replace(/\\bls\\.([A-Za-z_][A-Za-z0-9_]*)\\b/g, function(_, ln) { return hasList(ln, sid) ? String(getList(ln, sid).length) : "NaN"; }); }',
@@ -3902,7 +3929,8 @@
         '    function parseIfvCondition(line) { var body = line.replace(/^ifv\\s+/, "").trim(); var match = body.match(/^(.*?)\\s*(>=|<=|=|>|<)\\s*(.*)$/); return match ? { leftRaw: match[1].trim(), op: match[2], rightRaw: match[3].trim() } : { leftRaw: "", op: "=", rightRaw: "" }; }',
         '    function checkIfvCondition(cond, sceneId) { var l = evalComparisonSide(cond.leftRaw, sceneId), r = evalComparisonSide(cond.rightRaw, sceneId); if (l === undefined || r === undefined || typeof l !== typeof r) return false; if (typeof l === "number" && (!Number.isFinite(l) || !Number.isFinite(r))) return false; if (cond.op === "=") return l === r; if (cond.op === ">") return l > r; if (cond.op === "<") return l < r; if (cond.op === ">=") return l >= r; if (cond.op === "<=") return l <= r; return false; }',
         '    function parseIfcCondition(line) { var bracket = readBracketArgument(line); if (!bracket) return { targetRaw: "", button: "any" }; var p1 = line.indexOf("(", bracket.endIndex + 1), p2 = line.indexOf(")", p1 + 1); var button = p1 !== -1 && p2 !== -1 ? line.slice(p1 + 1, p2).trim() || "any" : "any"; return { targetRaw: bracket.raw, button: button }; }',
-        '    function parseIftCondition(line) { var body = line.replace(/^ift\\s+/, "").trim(); var m = body.match(/^edge\\s*\\(([^)]+)\\)$/i) || body.match(/^\\(([^)]+)\\)\\s*edge$/i); if (m) return { mode: "edge", objName: m[1].trim() }; var p1 = body.indexOf("("), p2 = body.indexOf(")", p1 + 1), p3 = body.indexOf("(", p2 + 1), p4 = body.indexOf(")", p3 + 1); return { mode: "pair", obj1: p1 !== -1 && p2 !== -1 ? body.slice(p1 + 1, p2).trim() : "", obj2: p3 !== -1 && p4 !== -1 ? body.slice(p3 + 1, p4).trim() : "" }; }',
+        '    function parseIftCondition(line) { var body = line.replace(/^ift\\s+/, "").trim(), m = body.match(/^edge\\s*(\\([^()]*\\))$/i); if (m) return { mode: "edge", objNameRaw: m[1] }; m = body.match(/^(\\([^()]*\\))\\s*edge$/i); if (m) return { mode: "edge", objNameRaw: m[1] }; m = body.match(/^(\\([^()]*\\))\\s+(\\([^()]*\\))$/); return m ? { mode: "pair", obj1Raw: m[1], obj2Raw: m[2] } : { mode: "pair", obj1Raw: "", obj2Raw: "" }; }',
+        '    function resolveIftObjectName(raw, sceneId) { if (!commandParameterIsValid(raw, sceneId)) return null; var value = evalCommandParameter(raw, sceneId); return typeof value === "string" ? value : null; }',
         '    function parseIfpCondition(line) { var bracket = readBracketArgument(line), p1 = line.indexOf("(", bracket ? bracket.endIndex + 1 : 0), p2 = p1 !== -1 ? line.indexOf(")", p1 + 1) : -1, parts = p1 !== -1 && p2 !== -1 ? line.slice(p1 + 1, p2).split(",").map(function(part) { return part.trim(); }) : []; return { targetRaw: bracket ? bracket.raw : "", xRaw: parts.length === 2 ? parts[0] : "", yRaw: parts.length === 2 ? parts[1] : "", valid: parts.length === 2 }; }',
         '    function parseIfkCondition(line) { var p1 = line.indexOf("("), p2 = line.indexOf(")", p1 + 1); return { keyRaw: p1 !== -1 && p2 !== -1 ? line.slice(p1, p2 + 1).trim() : line.slice(4).trim() }; }',
         '    function checkIfpCondition(cond, sceneId) { var sid = sceneId || activeSceneId; if (!cond.valid) return false; var target = resolveBracketValue(cond.targetRaw, sid); if (typeof target !== "string") return false; var x = evalCommandMathExpression("(" + cond.xRaw + ")", sid), y = evalCommandMathExpression("(" + cond.yRaw + ")", sid); if (!Number.isFinite(x) || !Number.isFinite(y)) return false; var obj = getOrCreateSceneStage(sid).objects.get(target); return Boolean(obj && obj.x === x && obj.y === y); }',
@@ -3961,7 +3989,7 @@
         '      var sid = sceneId || activeSceneId, raw = false;',
         '      if (cond.kind === "ifc") { var target = resolveBracketValue(cond.targetRaw, sid); if (typeof target !== "string") return false; raw = (cond.isWhile || whileMode) ? isMouseButtonHeld(sid, target, cond.button) : Boolean(engineState.clickedThisFrame.get(sid + ":" + target + ":" + cond.button)); }',
         '      else if (cond.kind === "ifv") raw = checkIfvCondition(cond, sid);',
-        '      else if (cond.kind === "ift") raw = cond.mode === "edge" ? isObjectTouchingEdge(cond.objName, sid) : areObjectsTouching(cond.obj1, cond.obj2, sid);',
+        '      else if (cond.kind === "ift") { if (cond.mode === "edge") { var edgeName = resolveIftObjectName(cond.objNameRaw, sid); if (edgeName === null) return false; raw = isObjectTouchingEdge(edgeName, sid); } else { var name1 = resolveIftObjectName(cond.obj1Raw, sid), name2 = resolveIftObjectName(cond.obj2Raw, sid); if (name1 === null || name2 === null) return false; raw = areObjectsTouching(name1, name2, sid); } }',
         '      else if (cond.kind === "ifp") raw = checkIfpCondition(cond, sid);',
         '      else if (cond.kind === "ifk") { if (!commandParameterIsValid(cond.keyRaw, sid)) return false; var kn = resolveKeyName(unwrapCommandParameter(cond.keyRaw), sid); if (!kn) return false; raw = kn === "any" ? anyKeyHeld : pressedKeys.has(kn); }',
         '      else if (cond.kind === "ifl") raw = checkIflCondition(cond, sid);',
@@ -4019,7 +4047,7 @@
         '    }',
         '    function switchToScene(targetSceneName) { var targetScene = scenes.find(function(s) { return s.name === targetSceneName; }); if (!targetScene) return false; activeSceneId = targetScene.id; getOrCreateSceneStage(activeSceneId); syncActiveSceneStageVisibility(); if (gridEnabled) drawCoordinateGrid(); return true; }',
         '    function sleepSeconds(seconds, runToken) { return new Promise(function(resolve) { var cancel; var timerId = setTimeout(function() { engineState.activeBlockLoops = engineState.activeBlockLoops.filter(function(item) { return item.cancel !== cancel; }); resolve(engineState.running && engineState.runToken === runToken); }, Math.max(0, seconds * 1000)); cancel = function() { clearTimeout(timerId); resolve(false); }; engineState.activeBlockLoops.push({ cancel: cancel }); }); }',
-        '    function promptUserAsk(runToken) { return new Promise(function(resolve) { if (!engineState.running || engineState.runToken !== runToken) { resolve(null); return; } hideAskBar(); askBar.classList.add("active"); askInput.value = ""; askInput.focus(); var wrappedResolve; var cancel = function() { askBar.classList.remove("active"); if (pendingAskResolver === wrappedResolve) pendingAskResolver = null; resolve(null); }; wrappedResolve = function(val) { engineState.activeBlockLoops = engineState.activeBlockLoops.filter(function(item) { return item.cancel !== cancel; }); resolve(val); }; pendingAskResolver = wrappedResolve; engineState.activeBlockLoops.push({ cancel: cancel }); }); }',
+        '    function promptUserAsk(runToken) { return new Promise(function(resolve) { if (!engineState.running || engineState.runToken !== runToken) { resolve(null); return; } hideAskBar(); updateOverlayZIndex(); askBar.classList.add("active"); askInput.value = ""; askInput.focus(); var wrappedResolve; var cancel = function() { askBar.classList.remove("active"); if (pendingAskResolver === wrappedResolve) pendingAskResolver = null; resolve(null); }; wrappedResolve = function(val) { engineState.activeBlockLoops = engineState.activeBlockLoops.filter(function(item) { return item.cancel !== cancel; }); resolve(val); }; pendingAskResolver = wrappedResolve; engineState.activeBlockLoops.push({ cancel: cancel }); }); }',
         '    function tryExecuteListMutator(line, sceneId) {',
         '      var sid = sceneId || activeSceneId;',
         '      var command = line.match(/^ls\\.(rem|add)\\s+/); if (!command) return false;',
@@ -4046,7 +4074,7 @@
         '      if (line.indexOf("scene ") === 0) { var target = evalCommandParameter(line.slice(6).trim(), sceneId), targetName = typeof target === "string" ? target : ""; if (targetName) switchToScene(targetName); return null; }',
         '      if (line.indexOf("backdrop ") === 0) { var bracket = resolveBracketArgument(line, sceneId), p1 = line.indexOf("(", bracket ? bracket.endIndex + 1 : 0), p2 = line.indexOf(")", p1 + 1); if (!bracket || typeof bracket.value !== "string" || p1 === -1 || p2 === -1) return null; var targetScene = scenes.find(function(s) { return s.name === bracket.value; }); if (!targetScene) return null; var assetRaw = line.slice(p1 + 1, p2).trim(), assetValue = evalRhsValue(assetRaw, sceneId), assetName = typeof assetValue === "string" ? assetValue : assetRaw; var asset = findSceneAssetByName(assetName, targetScene.id); if (!asset || asset.kind !== "image") return null; var st = getOrCreateSceneStage(targetScene.id); st.backdropUrl = asset.dataUrl; st.layerEl.style.backgroundImage = \'url("\' + asset.dataUrl + \'")\'; var bgImg = new Image(); bgImg.src = asset.dataUrl; st.backdropImg = bgImg; return null; }',
         '      if (line.indexOf("size ") === 0) { var bracket = resolveBracketArgument(line, sceneId), p1 = line.indexOf("(", bracket ? bracket.endIndex + 1 : 0), p2 = line.indexOf(")", p1 + 1); if (!bracket || typeof bracket.value !== "string" || p1 === -1 || p2 === -1) return null; var pct = evalCommandMathExpression(line.slice(p1, p2 + 1), sceneId); var obj = getOrCreateSceneStage(sceneId).objects.get(bracket.value); if (obj && Number.isFinite(pct) && pct >= 0) { obj.scalePct = pct; applySpriteTransform(obj); } return null; }',
-        '      if (line.indexOf("layer ") === 0) { var bracket = resolveBracketArgument(line, sceneId); if (!bracket || typeof bracket.value !== "string") return null; var name = bracket.value, value = evalCommandMathExpression(line.slice(bracket.endIndex + 1).trim(), sceneId); if (!name || !Number.isFinite(value)) return null; var obj = getOrCreateSceneStage(sceneId).objects.get(name); if (obj) { obj.layer = Number.isInteger(value) ? value : 1; obj.el.style.zIndex = String(obj.layer); } return null; }',
+        '      if (line.indexOf("layer ") === 0) { var bracket = resolveBracketArgument(line, sceneId); if (!bracket || typeof bracket.value !== "string") return null; var name = bracket.value, value = evalCommandMathExpression(line.slice(bracket.endIndex + 1).trim(), sceneId); if (!name || !Number.isFinite(value)) return null; var obj = getOrCreateSceneStage(sceneId).objects.get(name); if (obj) { obj.layer = Number.isInteger(value) ? value : 1; obj.el.style.zIndex = String(obj.layer); updateOverlayZIndex(); } return null; }',
         '      if (line.indexOf("hide ") === 0 || line.indexOf("show ") === 0) { var vis = line.indexOf("show ") === 0, bracket = resolveBracketArgument(line, sceneId), name = bracket ? bracket.value : evalCommandParameter(line.slice(5).trim(), sceneId); if (typeof name !== "string") return null; var obj = getOrCreateSceneStage(sceneId).objects.get(name); if (obj) { obj.visible = vis; applySpriteTransform(obj); } return null; }',
         '      if (line.indexOf("say ") === 0) {',
         '        var bracket = resolveBracketArgument(line, sceneId); if (!bracket || typeof bracket.value !== "string") return null;',
@@ -4054,7 +4082,7 @@
         '        var after = line.slice(bracket.endIndex + 1).trim(), trailing = findTrailingParentheses(after), durationExpr = null, msgRaw = after;',
         '        if (trailing && after.slice(0, trailing.startIndex).trim()) { durationExpr = after.slice(trailing.startIndex).trim(); msgRaw = after.slice(0, trailing.startIndex).trim(); }',
         '        var val = evalCommandParameter(msgRaw, sceneId); if (val === undefined) return null; var message = String(val);',
-        '        if (!obj.sayEl) { var sayEl = document.createElement("div"); sayEl.className = "runtime-say-box"; getOrCreateSceneStage(sceneId).layerEl.appendChild(sayEl); obj.sayEl = sayEl; }',
+        '        if (!obj.sayEl) { var sayEl = document.createElement("div"); sayEl.className = "runtime-say-box"; getOrCreateSceneStage(sceneId).layerEl.appendChild(sayEl); obj.sayEl = sayEl; updateOverlayZIndex(); }',
         '        clearSayTimer(obj); obj.sayText = message; updateSayBubblePosition(obj);',
         '        if (durationExpr !== null) { var sec = evalCommandMathExpression(durationExpr, sceneId); if (Number.isFinite(sec) && sec >= 0) { obj.sayTimer = setTimeout(function() { obj.sayTimer = null; if (engineState.running && engineState.runToken === runToken && obj.sayText === message) { obj.sayText = ""; updateSayBubblePosition(obj); } }, sec * 1000); } }',
         '        return null;',
@@ -4072,7 +4100,7 @@
         '        img.addEventListener("mousedown", function(e) { if (!engineState.running) return; var button = ["left", "middle", "right"][e.button] || "button" + e.button; engineState.clickedThisFrame.set(sceneId + ":" + name + ":" + button, true); engineState.clickedThisFrame.set(sceneId + ":" + name + ":any", true); engineState.heldMouseButtons.add(sceneId + ":" + name + ":" + button); });',
         '        img.addEventListener("contextmenu", function(e) { e.preventDefault(); });',
         '        var obj = { name: name, sceneId: sceneId, x: x, y: y, angle: 90, scalePct: 100, layer: 1, visible: true, el: img, sayEl: null, sayText: "", sayTimer: null };',
-        '        st.objects.set(name, obj); img.addEventListener("load", function() { applySpriteTransform(obj); }, { once: true }); st.layerEl.appendChild(img); applySpriteTransform(obj); return null;',
+        '        st.objects.set(name, obj); img.addEventListener("load", function() { applySpriteTransform(obj); }, { once: true }); st.layerEl.appendChild(img); updateOverlayZIndex(); applySpriteTransform(obj); return null;',
         '      }',
         '      if (line.indexOf("move ") === 0) { var bracket = resolveBracketArgument(line, sceneId); if (!bracket || typeof bracket.value !== "string") return null; var rest = line.slice(bracket.endIndex + 1).trim().split(/\\s+/); if (rest.length < 2) return null; var delta = evalCommandMathExpression(rest.slice(1).join(""), sceneId); var obj = getOrCreateSceneStage(sceneId).objects.get(bracket.value); if (obj && Number.isFinite(delta)) { if (rest[0] === "x") obj.x += delta; else if (rest[0] === "y") obj.y += delta; applySpriteTransform(obj); } return null; }',
         '      if (line.indexOf("face ") === 0) {',
@@ -4319,6 +4347,7 @@
         }
         stageEntry.layerEl.remove();
         engineState.sceneStages.delete(sceneId);
+        updateOverlayZIndex();
       }
 
       assets = assets.filter((asset) => {
